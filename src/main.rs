@@ -1,164 +1,253 @@
-//! SigmaOS-kerberos — CLI over the persistent kerberos-item store.
+//! SigmaOS-kerberos — krb5 client CLI.
 //!
 //! Commands:
-//!   kerberos-item add <id> <name> [kind] [detail]
-//!   kerberos-item list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
+//!   parse [file]                  parse + summarize a krb5.conf
+//!   show [SECTION [KEY]]          show config (merged /etc + conf.d)
+//!   get <SECTION> <KEY>           one value
+//!   set <SECTION> <KEY> <VALUE>   update main krb5.conf (atomic+.bak)
+//!   realms                        list [realms] entries
+//!   default-realm                 effective default realm
+//!   domain-realm <domain>         DNS domain → realm lookup
+//!   kinit <principal> [opts]      run kinit (-r realm, -k keytab, -t keytab)
+//!   klist [-c ccache]             run klist
+//!   kdestroy [-c ccache]          run kdestroy
+//!   principal <name@REALM>        validate principal syntax
 //!
-//! Store location: `--store PATH`, `$SIGMAOS_KERBEROS_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/kerberos.db`.
+//! Env: SIGMAOS_KRB5_CONF, SIGMAOS_KRB5_CONFD, SIGMAOS_KINIT/KLIST/KDESTROY.
 
+use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use kerberos::{Event, Kerberos, KerberosItem};
+use kerberos::{
+    ccache_type, default_realm, kdestroy_argv, kinit_argv, klist_argv, load, parse,
+    realm_for_domain, realms, render, run_tool, valid_principal, Krb5Conf, Value,
+};
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-kerberos: {msg}");
-    ExitCode::FAILURE
+    eprintln!("sigmaos-krb5: {msg}");
+    ExitCode::from(1)
 }
 
-fn usage() -> ! {
+fn usage() -> ExitCode {
     eprintln!(
-        "usage: sigmaos-kerberos [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 kerberos-item add <id> <name> [kind] [detail]\n\
-         \x20 kerberos-item list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
+        "usage: sigmaos-krb5 <parse|show|get|set|realms|default-realm|domain-realm|kinit|klist|kdestroy|principal> ..."
     );
-    std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_KERBEROS_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/kerberos.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/kerberos.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("kerberos.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
-    }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
-    }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
+    let Some(cmd) = args.first() else {
+        return usage();
     };
-    let mut store = match Kerberos::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "kerberos-item" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_kerberos_item(KerberosItem {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+    match cmd.as_str() {
+        "parse" => {
+            let path = args
+                .get(1)
+                .map(PathBuf::from)
+                .unwrap_or_else(kerberos::main_conf);
+            match fs::read_to_string(&path) {
+                Ok(t) => {
+                    let c = parse(&t);
+                    println!("{}: {} sections", path.display(), c.sections.len());
+                    for (sec, entries) in &c.sections {
+                        println!("  [{sec}] {} relations", entries.len());
+                    }
+                    ExitCode::SUCCESS
                 }
+                Err(e) => fail(format!("read {}: {e}", path.display())),
             }
-            Some("list") => {
-                for it in store.kerberos_items() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
+        }
+        "show" => match load() {
+            Ok(c) => {
+                let sec = args.get(1);
+                let key = args.get(2);
+                match (sec, key) {
+                    (None, _) => {
+                        for (s, entries) in &c.sections {
+                            println!("[{s}]");
+                            for (k, v) in entries {
+                                println!("\t{k} = {}", v.render());
+                            }
+                            println!();
+                        }
+                    }
+                    (Some(s), None) => {
+                        if let Some(entries) = c.sections.get(s) {
+                            for (k, v) in entries {
+                                println!("{k} = {}", v.render());
+                            }
+                        } else {
+                            return fail(format!("no section [{s}]"));
+                        }
+                    }
+                    (Some(s), Some(k)) => match c.get(s, k) {
+                        Some(v) => println!("{}", v.render()),
+                        None => return fail(format!("no {s}.{k}")),
                     },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
                 }
+                ExitCode::SUCCESS
             }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
+            Err(e) => fail(format!("load: {e}")),
         },
-        "stats" => {
-            println!("kerberos-items: {}", store.kerberos_item_count());
-            println!("events: {}", store.event_count());
+        "get" => {
+            let (Some(s), Some(k)) = (args.get(1), args.get(2)) else {
+                return usage();
+            };
+            match load() {
+                Ok(c) => match c.get(s, k) {
+                    Some(v) => {
+                        println!("{}", v.render());
+                        ExitCode::SUCCESS
+                    }
+                    None => fail(format!("no {s}.{k}")),
+                },
+                Err(e) => fail(format!("load: {e}")),
+            }
+        }
+        "set" => {
+            let (Some(s), Some(k), Some(v)) = (args.get(1), args.get(2), args.get(3)) else {
+                return usage();
+            };
+            let path = kerberos::main_conf();
+            let mut c: Krb5Conf = match fs::read_to_string(&path) {
+                Ok(t) => parse(&t),
+                Err(_) => Krb5Conf::default(),
+            };
+            c.set(s, k, Value::parse(v));
+            // atomic write + backup
+            if path.exists() {
+                let _ = fs::copy(&path, path.with_extension("bak"));
+            }
+            let tmp = path.with_extension("tmp");
+            match fs::write(&tmp, render(&c)).and_then(|_| fs::rename(&tmp, &path)) {
+                Ok(()) => {
+                    println!("set {s}.{k} = {v}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(format!("write: {e}")),
+            }
+        }
+        "realms" => match load() {
+            Ok(c) => {
+                for r in realms(&c) {
+                    println!("{r}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(format!("load: {e}")),
+        },
+        "default-realm" => match load() {
+            Ok(c) => match default_realm(&c) {
+                Some(r) => {
+                    println!("{r}");
+                    ExitCode::SUCCESS
+                }
+                None => fail("no default realm configured"),
+            },
+            Err(e) => fail(format!("load: {e}")),
+        },
+        "domain-realm" => {
+            let Some(d) = args.get(1) else {
+                return usage();
+            };
+            match load() {
+                Ok(c) => match realm_for_domain(&c, d) {
+                    Some(r) => {
+                        println!("{r}");
+                        ExitCode::SUCCESS
+                    }
+                    None => fail(format!("no realm for domain {d}")),
+                },
+                Err(e) => fail(format!("load: {e}")),
+            }
+        }
+        "kinit" => {
+            let Some(p) = args.get(1) else {
+                return usage();
+            };
+            if !valid_principal(p) {
+                return fail(format!("bad principal: {p}"));
+            }
+            let mut realm = None;
+            let mut keytab = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-r" => {
+                        realm = args.get(i + 1).cloned();
+                        i += 2;
+                    }
+                    "-k" | "--keytab" => {
+                        keytab = args.get(i + 1).cloned();
+                        i += 2;
+                    }
+                    "-t" => {
+                        keytab = args.get(i + 1).cloned();
+                        i += 2;
+                    }
+                    other => return fail(format!("unknown kinit opt: {other}")),
+                }
+            }
+            let argv = kinit_argv(p, realm.as_deref(), keytab.as_deref());
+            println!("$ {}", argv.join(" "));
+            match run_tool(&argv) {
+                Ok(st) => {
+                    if st.success() {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(st.code().unwrap_or(1) as u8)
+                    }
+                }
+                Err(e) => fail(format!("kinit: {e}")),
+            }
+        }
+        "klist" | "kdestroy" => {
+            let mut ccache = None;
+            let mut i = 1;
+            while i < args.len() {
+                if args[i] == "-c" {
+                    ccache = args.get(i + 1).cloned();
+                    i += 2;
+                } else {
+                    return fail(format!("unknown opt: {}", args[i]));
+                }
+            }
+            if let Some(c) = &ccache {
+                match ccache_type(std::path::Path::new(c)) {
+                    Ok(t) => println!("ccache type: {t}"),
+                    Err(e) => eprintln!("warn: cannot read ccache: {e}"),
+                }
+            }
+            let argv = if cmd == "klist" {
+                klist_argv(ccache.as_deref())
+            } else {
+                kdestroy_argv(ccache.as_deref())
+            };
+            println!("$ {}", argv.join(" "));
+            match run_tool(&argv) {
+                Ok(st) => {
+                    if st.success() {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(st.code().unwrap_or(1) as u8)
+                    }
+                }
+                Err(e) => fail(format!("{cmd}: {e}")),
+            }
+        }
+        "principal" => {
+            let Some(p) = args.get(1) else {
+                return usage();
+            };
+            if valid_principal(p) {
+                println!("OK: {p}");
+                ExitCode::SUCCESS
+            } else {
+                fail(format!("invalid principal: {p}"))
+            }
         }
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }
