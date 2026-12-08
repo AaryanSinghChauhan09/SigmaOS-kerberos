@@ -592,7 +592,7 @@ mod tests {
 
     #[test]
     fn load_real_or_fixture() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "sigmaos-krb5-{}-{}",
             std::process::id(),
