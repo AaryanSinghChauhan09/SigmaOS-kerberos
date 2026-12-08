@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-kerberos — krb5 client CLI.
 //!
 //! Commands:
