@@ -1,6 +1,6 @@
 ---
 name: sigmaos-kerberos-maintenance
-description: Maintain SigmaOS-kerberos (system): Kerberos
+description: "Maintain SigmaOS-kerberos (system): Kerberos"
 ---
 
 # SigmaOS-kerberos Maintenance & Parity Skill
