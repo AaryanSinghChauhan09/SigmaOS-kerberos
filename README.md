@@ -1,6 +1,6 @@
 # SigmaOS-kerberos
 
-- **Description:** SigmaOS-kerberos — Cloud component for SigmaOS.
+- **Description:** Kerberos authentication — tickets, principals, and keytab handling for SigmaOS services
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~874 non-empty LOC
 - **Tests:** `tests/` present
