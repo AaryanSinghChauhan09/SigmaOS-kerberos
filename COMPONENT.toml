@@ -3,7 +3,7 @@ name = "SigmaOS-kerberos"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Kerberos"
+description = "SigmaOS-kerberos — Cloud component for SigmaOS."
 upstream = []
 
 [contract]
