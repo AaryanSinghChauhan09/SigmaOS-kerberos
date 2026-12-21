@@ -7,7 +7,7 @@ description = "Kerberos authentication — tickets, principals, and keytab handl
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-kerberos"]
 depends_on = []
 
 [maturity]
