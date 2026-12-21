@@ -4,7 +4,7 @@ Kerberos
 
 ## Overview
 
-`SigmaOS-kerberos` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-kerberos` — Kerberos authentication — tickets, principals, and keytab handling for SigmaOS services. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
