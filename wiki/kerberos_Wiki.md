@@ -4,7 +4,7 @@ Kerberos
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-kerberos`
 - **Maturity:** Implemented
 - **Language:** rust
 
