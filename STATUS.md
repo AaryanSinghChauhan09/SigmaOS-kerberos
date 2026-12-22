@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Kerberos
+- **Description:** Kerberos authentication — tickets, principals, and keytab handling for SigmaOS services
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-kerberos` · Version `0.1.0` · Kind `cloud` · Category `Cloud`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
