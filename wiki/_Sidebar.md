@@ -1,6 +1,7 @@
 ## SigmaOS-kerberos
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-kerberos — Development Plan
 - [kerberos_Wiki](kerberos_Wiki.md) — SigmaOS-kerberos Component Wiki
 
 ## Fleet
